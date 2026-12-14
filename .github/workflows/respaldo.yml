@@ -9,19 +9,31 @@ jobs:
   pg_dump:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # R2 no acepta todas las sumas de verificación que AWS CLI v2 manda por defecto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      S3_BUCKET: ${{ secrets.S3_BUCKET }}
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
     steps:
+      # Con un secreto vacío, pg_dump busca un Postgres local y el error no dice qué falta
+      - name: Revisar secretos
+        run: |
+          missing=()
+          for name in DATABASE_URL_MIGRATIONS AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY S3_BUCKET S3_ENDPOINT; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Faltan secretos en Settings > Secrets and variables > Actions: ${missing[*]} (las AWS_* vienen de S3_ACCESS_KEY_ID y S3_SECRET_ACCESS_KEY)"
+            exit 1
+          fi
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Volcar base
         run: pg_dump --format=custom --no-owner --file=respaldo.dump "$DATABASE_URL_MIGRATIONS"
-        env:
-          DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
+      # AWS CLI v2 ya viene instalado en ubuntu-latest
       - name: Subir a R2
-        run: |
-          pip install --quiet awscli
-          aws s3 cp respaldo.dump "s3://$S3_BUCKET/_respaldos/$(date -u +%F).dump" --endpoint-url "$S3_ENDPOINT"
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+        run: aws s3 cp respaldo.dump "s3://$S3_BUCKET/_respaldos/$(date -u +%F).dump" --endpoint-url "$S3_ENDPOINT"
